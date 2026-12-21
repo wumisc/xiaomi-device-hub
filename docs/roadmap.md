@@ -41,6 +41,8 @@
 
 ### 1.3 MIoT 云端接入（v0.4）
 
+> 许可证提示：`XiaoMi/ha_xiaomi_home` 是“仅限非商业 Home Assistant 使用”的自定义许可，明确禁止用于开发 App；只能读其协议流程后独立重写，不得拷代码。详见 `docs/open-source-references.md`。
+
 - 参考官方开源仓库 `XiaoMi/ha_xiaomi_home` 的登录与 API 流程：
   - 账号登录（小米账号 OAuth，WebView 内完成；注意验证码/二次验证/地区 `cn`）；
   - 获取 `serviceToken` + `ssecurity`，按小米云签名规则（nonce + sha1 + HMAC 等）调用 `https://api.io.mi.com/app/...`；
@@ -68,7 +70,14 @@
 
 ## 2. 米家设备通知（MiPush 转发）
 
-现状：前期调研在 Athens 参考实现中看到 `overlay-mipush`（RRO 资源覆盖）与 MiPush 转发配置思路，具体配置项名称在不同版本可能为 `MiPush` 转发开关 / `config_enableMiPushNotificationForwarding` 一类 secure/global 设置，**未在真机验证**。
+已核实（2026-12-22）：Athens 是 Apache-2.0 开源作业，已有完整现成实现，可直接按版本移植：
+
+- `patches/topics/09-frameworks_base/0005-notification-bridge-MiPush-notifications-and-channel.patch` 与 `0067-notification-reconcile-MiPush-groups-cancels-and-channels.patch`：NMS 接入 `MiPushNotificationBridge`，处理分组/取消/频道/force-stopped 应用。
+- `android_vendor_xiaomi_hyperos_compat/services/java/com/android/server/notification/MiPushNotificationBridge.java`（附单测）。
+- `android_device_xiaomi_athens/mipush/athens-mipush.xml`（`com.xiaomi.xmsf` 省电/冻结白名单）与 `overlay-mipush/frameworks/base/core/res/res/values/config.xml` 的 `config_enableMiPushNotificationForwarding=true`。
+- 独立实现参考 `MiPushFramework`（GPL-3.0，已归档）及 fork `NihilityT/MiPushFramework`；许可证有传染性，勿直接并入非 GPL 工程。
+
+以上仍**未在真机验证**；xaga 的 Infinity-X 版本基线不同，需按实际 NMS 代码改写。
 
 两条路线：
 
@@ -87,12 +96,14 @@
 
 ### 3.1 耳机（先做，技术路径最清晰）
 
-- 参考 Athens 的 `EarbudsService` 及社区对小米耳机（MMA 协议）与 AirPods（L2CAP/Apple 广播）的研究：
-  - AirPods：BLE 广播数据解析电量/佩戴状态（社区协议成熟），或 L2CAP 控制通道；
-  - 小米/红米耳机：型号固件差异大，MMA 私有协议未开源，先从系统蓝牙接口能拿到的信息做起（连接状态、电量、编解码/ANC 状态若系统暴露）；
-- 独立 App 实现「耳机状态卡片 + 快捷设置磁贴（切换降噪/关闭）+ 低电量通知」。
+- Athens 已有 Apache-2.0 开源适配层（`android_vendor_xiaomi_hyperos_compat/device/earbuds/src/com/xiaomi/bluetooth/earbuds/`）：
+  - `EarbudsBackend` / `EarbudsService`：通用服务与 Settings 的 Messenger 会话；
+  - `MmaBackend`：小米/红米 MMA，RFCOMM `0000fd2d-0000-1000-8000-00805f9b34fb`，CMD 243/242 type 11 控制降噪（0 关 / 1 ANC / 2 通透），GetTargetInfo(2)+ReportDeviceStatus(14) 报左右/仓电量；兼容 1MORE/ZMI/Jieli 定义；
+  - `AirPodsBackend`：纯开源 AirPods 后端，可优先迁进独立 App；
+  - 协议记录：`android_device_xiaomi_athens/earbuds/README.md`；UI 在 Settings 补丁 `0006`～`0028`。
+- **限制**：小米 MMA 后端依赖系统 406 原厂包中的 `BluetoothExtension.apk` 与 `libxm_bluetooth.so`（`tools/prepare-earbuds.py` 校验哈希后反射加载），且模块需要 platform 签名 / privileged / system_ext；私有二进制不能打包进独立 App 或 GitHub 仓库，只适合用户自有设备 ROM 侧个人使用。
+- 独立 App 路线：先做 AirPods 开源后端 + 通用蓝牙状态卡片；小米耳机在无原厂库时只能拿到系统公开的连接/电量/编解码信息。
 - 权限：`BLUETOOTH_CONNECT`、`BLUETOOTH_SCAN`（Android 12+）；后台扫描需注意功耗与系统限制。
-- 风险：不同品牌耳机能力差异大；无官方协议文档，只能按型号逐步适配。
 
 ### 3.2 手环 / 手表
 
@@ -118,14 +129,14 @@
 - 通过 Shizuku 或 LSPosed 调用 `ActivityOptions` / `am start --windowingMode <split>`，或直接复用系统最近任务的分屏入口；
 - 验证 `Activity` 的 `resizeableActivity`、最小宽高、横竖屏切换与输入法遮挡（已移除主工程的 portrait 锁定）。
 
-### 4.3 小米式小窗（成本高，后做）
+### 4.3 小米式小窗（Athens 已有开源作业，可直接移植学习）
 
-AOSP freeform 只提供窗口容器，**没有**小米小窗的顶部把手、拖拽缩放条、贴边最小化、悬浮球与返回手势收起。需要补：
+2026-12-22 核实：Athens（Apache-2.0）已给类原生补齐 AOSP freeform 缺少的窗口装饰与手势入口，不再是“只能从零写 LSPosed”：
 
-1. **窗口装饰**：为 freeform 任务叠加可拖动手柄/关闭/最大化/小窗按钮 —— 通过 LSPosed hook SystemUI（`TaskView`/`TaskOrganizer` 链路）或独立悬浮窗（`TYPE_APPLICATION_OVERLAY`，但无法接管其它 App 任务）；
-2. **手势入口**：从最近任务/通知/侧边栏上滑启动小窗（Hook SystemUI 手势区或 Launcher）；
-3. **默认策略**：为指定 App 强制 freeform、记住位置尺寸（`FreeformWindowManager`/`ActivityTaskManagerService` 相关设置）。
-- 建议另起 LSPosed 模块工程（可参考 Athens 的 SystemUI 补丁方式与现有 `redmi-mipay-aosp` 模块脚手架），不要污染独立 App 工程。
+- `patches/topics/09-frameworks_base/0063`～`0066`、`0068`、`0074`、`0075`、`0078`～`0080`：原生 scaled/pinned 任务、mini window 切换、任务复用、旋转/输入法适配、拖动限制 `constrainAthensFreeformMove`、圆角、触控标题栏、HFCL 转场。
+- `0064` 将 mini window 调用方从 `com.miui.securitycenter` 改为开源 `com.libremobileos.freeform`；入口侧还有 GameSpace `0006`、Launcher3 `0004`、LMOFreeform `0004`（增加 `START_FREEFORM` 权限并走 `ActivityOptions` + `WINDOWING_MODE_FREEFORM`）。
+- 移植注意：补丁基于 Android 17 / `infinity-x-17`，xaga 的 Infinity-X 4.3 需要按版本改写；如果用户已另有小窗项目，可只参考不重复造。
+- 独立 App / LSPosed 路线仍可作为不改 ROM 的兜底，但能力不如系统侧补丁完整。
 
 ---
 
@@ -159,7 +170,12 @@ AOSP freeform 只提供窗口容器，**没有**小米小窗的顶部把手、�
 
 ## 参考
 
-- `XiaoMi/ha_xiaomi_home`：MIoT 云端 OAuth、miot-spec、长连接
+完整核查记录（含许可证、具体文件、哪些不能搬）见 `docs/open-source-references.md`。
+
+- `XiaoMi/ha_xiaomi_home`：MIoT 云端 OAuth、miot-spec、局域网/中枢网关协议；**仅限 Home Assistant 非商业用途，不能拷进 App**
+- `open-vela`：开源 IoT 设备侧 OS（Not HyperOS 手机端）
+- `YuanHuakk/athens_manifest` + `android_vendor_xiaomi_hyperos_compat` + `android_device_xiaomi_athens`（Apache-2.0）：MiPush 桥、自由窗口补丁、耳机后端/协议、账号/NFC 兼容
+- `MiPushFramework` / `NihilityT/MiPushFramework`（GPL-3.0）：系统级 MiPush 独立实现参考
+- `XFY9326/MiLinkNFC`（MIT）及 LSPosed 模块 `unlockmilink`、`milinkbridge`：妙享触发/行为参考
 - `python-miio` / `node-miio`：局域网 miIO（UDP 54321）协议
-- `YuanHuakk/athens_manifest` 及 Athens 参考实现（`EarbudsService`、`overlay-mipush` 等）：类原生小米功能适配思路
 - Android 官方：`AppWidgetProvider`、`TileService`、`ControlsProviderService`、`ActivityOptions`、freeform/split-screen 多窗口框架

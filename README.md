@@ -187,21 +187,23 @@ export ANDROID_HOME=/path/to/android-sdk
 
 ## 后续路线
 
-见 [`docs/roadmap.md`](docs/roadmap.md)，概要：
+见 [`docs/roadmap.md`](docs/roadmap.md)，开源来源核查见 [`docs/open-source-references.md`](docs/open-source-references.md)，概要：
 
-1. **设备互联增强**：MIoT 云端 OAuth 接入（参考 `XiaoMi/ha_xiaomi_home`）、按型号 miIO 映射、局域网自动发现（UDP 广播/组播）、设备离线探测与重连、小部件 4×2 尺寸自适应/多页。
-2. **米家通知转发**：基于 MiPush 转发配置 + RRO 覆盖（参考 Athens 的 `overlay-mipush` 思路）。
-3. **穿戴/耳机联动**：手环/手表/耳机状态卡片与快捷控制（参考 Athens 的 `EarbudsService`、MMA / L2CAP 思路）。
-4. **自由窗口 / 分屏**：AOSP `enable_freeform_support`、`--windowingMode 5` 已验证可用；小米式小窗把手/拖拽缩放需后续 LSPosed + SystemUI 补丁。
-5. **小米健康**：运动/睡眠/心率数据只读展示（系统健康数据接口或配套 App 联动）。
+1. **设备互联增强**：MIoT 云端/中枢网关协议独立重写（`ha_xiaomi_home` 仅限 HA 非商业用途，只能读协议不能搬代码）、按型号 miIO 映射、局域网自动发现（UDP 广播/组播）、设备离线探测与重连、小部件 4×2 尺寸自适应/多页。
+2. **米家通知转发**：Athens 已有 Apache-2.0 的 `MiPushNotificationBridge` + NMS 补丁 + `config_enableMiPushNotificationForwarding` 配置，可优先移植到 ROM 侧。
+3. **穿戴/耳机联动**：Athens 有开源 `EarbudsService` / `AirPodsBackend` / `MmaBackend`；AirPods 可迁入独立 App，小米 MMA 依赖原厂 `BluetoothExtension.apk`/`libxm_bluetooth.so`，只适合自有设备 ROM 集成。
+4. **自由窗口 / 分屏**：AOSP `enable_freeform_support`、`--windowingMode 5` 已验证可用；Athens 现有 `0063`～`0080` 补丁覆盖原生小窗缩放/拖动/圆角/标题栏，可直接学习移植。
+5. **小米健康**：暂无公开源码或数据接口，仅能做系统蓝牙状态、通知摘要、快捷入口或 Health Connect 只读展示。
 
 ---
 
 ## 参考与致谢
 
-- [XiaoMi/ha_xiaomi_home](https://github.com/XiaoMi/ha_xiaomi_home)：MIoT 规范、OAuth 与云端接口参考
+- [XiaoMi/ha_xiaomi_home](https://github.com/XiaoMi/ha_xiaomi_home)：MIoT 协议研究参考（许可证仅限 Home Assistant 非商业用途，不用于复制代码）
 - [python-miio](https://github.com/rytilahti/python-miio)、[node-miio](https://github.com/aholstenson/miio)：局域网 miIO 协议实现对照
-- [YuanHuakk/athens_manifest](https://github.com/YuanHuakk/athens_manifest) 及其模块：类原生上的小米功能适配思路（交通卡、耳机服务、MiPush 通知转发等）
+- [YuanHuakk/athens_manifest](https://github.com/YuanHuakk/athens_manifest)、[android_vendor_xiaomi_hyperos_compat](https://github.com/YuanHuakk/android_vendor_xiaomi_hyperos_compat)、[android_device_xiaomi_athens](https://github.com/YuanHuakk/android_device_xiaomi_athens)（Apache-2.0）：MiPush 桥、自由窗口、耳机后端/协议、账号/NFC 兼容
+- [MiPushFramework](https://github.com/MiPushFramework/MiPushFramework) / [NihilityT/MiPushFramework](https://github.com/NihilityT/MiPushFramework)（GPL-3.0）：系统级 MiPush 实现参考
+- [XFY9326/MiLinkNFC](https://github.com/XFY9326/MiLinkNFC)（MIT）：妙享 NFC 触发方式参考
 - Android 官方 API：`AppWidgetProvider`、`TileService`、`ControlsProviderService`
 
 ## 更新记录
