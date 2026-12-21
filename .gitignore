@@ -1,0 +1,18 @@
+# Gradle / Android 构建产物（仓库只保存源码，不提交 APK）
+.gradle/
+.kotlin/
+build/
+app/build/
+*.apk
+*.aab
+*.ap_
+*.dex
+local.properties
+.idea/
+*.iml
+captures/
+.externalNativeBuild/
+.cxx/
+# 签名与凭据
+keystore.properties
+*.jks
