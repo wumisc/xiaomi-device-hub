@@ -1,15 +1,17 @@
-# 测试与验证记录（v0.1.0）
+# 测试与验证记录（v0.2.0）
 
-日期：2026-12-21  
-环境：云主机 Linux（JDK 21，Android SDK platform 37，build-tools 37.0.0，Gradle 9.6.0，AGP 9.4.1，Kotlin Compose 插件 2.4.21）；**无真机、无 adb、无模拟器**。  
-因此本记录分为「JVM 自动化测试」「APK 静态校验」「待真机验证」三部分。
+日期：2026-12-27
+
+环境：云主机 Linux（JDK 21，Android SDK platform 37，build-tools 37.0.0，Gradle 9.6.0，AGP 9.4.1，Kotlin Compose 插件 2.4.21）；**无真机、无 adb、无模拟器**。
+
+本记录分为「JVM 自动化测试」「APK 校验」「待真机验证」三部分；v0.1.0 的完整记录保留在 git 历史与本文件后续小节。
 
 ## 1. 复现命令
 
 ```bash
 export JAVA_HOME=/path/to/jdk21
 export ANDROID_HOME=/path/to/android-sdk
-./gradlew --no-daemon clean assembleDebug testDebugUnitTest lintDebug
+./gradlew --no-daemon clean :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
 ```
 
 测试报告：`app/build/reports/tests/testDebugUnitTest/index.html`  
@@ -20,96 +22,99 @@ APK：`app/build/outputs/apk/debug/app-debug.apk`
 > `-Dorg.gradle.jvmargs="-Xmx3584m -Dfile.encoding=UTF-8 -Djavax.net.ssl.trustStore=/etc/ssl/certs/java/cacerts -Djavax.net.ssl.trustStorePassword=changeit"`。  
 > 该配置不写入仓库 `gradle.properties`，避免影响其它构建环境。
 
-## 2. 自动化测试结果
+## 2. v0.2.0 自动化测试结果
 
-**总计 67 个测试，0 失败，0 错误，0 跳过，总耗时约 3.0s。**
+**总计 84 个测试，0 失败，0 错误，0 跳过。**
 
 | 测试类 | 数量 | 关注点 | 结果 |
 | --- | ---: | --- | --- |
 | `MiioProtocolTest` | 14 | 黄金向量逐字节、编解码、边界、fuzz | ✅ |
 | `MiniJsonTest` | 7 | JSON 解析/序列化、畸形输入、深度限制 | ✅ |
-| `MiioCommandMapperTest` | 3 | miIO 方法映射与边界 | ✅ |
+| `MiioCommandMapperTest` | 4 | miIO 方法映射与边界；Profile 覆盖与回退 | ✅ |
 | `MiotPayloadsTest` | 5 | MIoT 云端报文构造 | ✅ |
 | `DeviceReducerTest` | 10 | 状态机与随机序列不变量 | ✅ |
 | `CommandCodecTest` | 3 | 指令字符串编解码 | ✅ |
-| `DeviceRepositoryTest` | 10 | 乐观更新、串行、回滚、并发、soak | ✅ |
+| `DeviceRepositoryTest` | 12 | 乐观更新、串行、回滚、并发、soak、重复抑制、probe | ✅ |
+| `DeviceHealthMonitorTest` | 2 | 周期巡检、离线/恢复、跳过演示设备、停止后不探测 | ✅ |
+| `DevicePrefsCodecTest` | 5 | Token 加密往返、明文迁移、损坏容错、字段过滤 | ✅ |
+| `SceneTest` | 5 | 场景模板、并发/串行、失败汇总、同设备动作顺序、缺失设备 | ✅ |
+| `MiioDiscoveryTest` | 2 | 回环 UDP 广播发现、静默端口超时 | ✅ |
 | `MiioUdpTransportTest` | 12 | 回环 UDP 协议端到端与异常路径 | ✅ |
 | `EndToEndMiioTest` | 3 | 仓库→传输→真实 UDP→假设备全链路 | ✅ |
+| **合计** | **84** | **全部通过** | ✅ |
 
-### 2.1 协议正确性
+### 2.1 v0.2 新增测试覆盖细节
 
-1. **独立黄金向量**：用 Python `hashlib.md5` + `openssl enc -aes-128-cbc` 独立实现 miIO 报文加密与校验和，针对固定 token/deviceId/stamp/JSON 生成 80 字节报文：
-   - `key = 6e8311168ee16d6aa1aa48c64145003c`
-   - `iv  = 6f434fa9acd75da73e5fb999f641cda2`
-   - 报文 hex 起始 `2131005000000000010203041122334452aca171bdb481f871a61ad32ebc35bd...`
-   - Kotlin 实现 `MiioProtocol.encodeRequest` 输出与黄金向量**逐字节一致**，`decodeResponse` 可正确解回 JSON。
-2. **畸形包容错**：错误 magic、错误校验和、密文篡改、截断、错误 token、超长/过短 length、全零/全 FF deviceId 的 hello 均返回 `Invalid`/`null`，不抛出异常。
-3. **Fuzz**：3000 个随机字节包 + 3000 个对有效包的随机变异包，`decodeResponse`/`parseHeader`/`parseHello` 全部无异常。
-4. **JSON 安全**：嵌套 200 层输入抛出 `MiniJsonException("nesting too deep")`，不会栈溢出；非法 JSON 及不支持类型（NaN/Infinity/非字符串 key）均被拒绝。
+**场景（`SceneTest`，5 个）**
 
-### 2.2 传输层与回环集成
+- 模板动态生成：`回家` 对灯/空调/插座下发 `SetPower(true)`（3 项）；`离家` 对全部支持电源的 6 台演示设备下发 `SetPower(false)`；`影院` 只取「客厅」的电视与灯（无客厅设备时回退全部电视/灯），对电视下发开机 + 音量 25、对灯下发开机 + 亮度 20，卧室电视与空调不参与。
+- 并行场景：3 台设备、1 台失败（模拟超时），传输层 `maxActive >= 2`；结果 `succeeded=2`、`failed=1` 且包含设备名称与原因；`summary()` 含「完成 2/3」；失败设备状态自动回滚，成功设备生效。
+- 串行场景：`parallel=false` 时传输层 `maxActive == 1`，3 项全部成功。
+- 同设备多动作：`SetPower(true)` + `SetVolume(25)` 严格按顺序下发并最终生效。
+- 缺失设备：不调用传输层，直接汇总为「设备不存在」失败。
 
-本地 `DatagramSocket(127.0.0.1:0)` 假 miIO 设备完整实现「收 hello → 回 deviceId/stamp → 收请求 → 用 MiioProtocol 反向验签解密 → 回加密响应」，覆盖：
+**在线巡检（`DeviceHealthMonitorTest`，2 个）**
 
-- 正常 `set_power ["on"/"off"]`、`set_volume`、`set_mute`、`miIO.info`；
-- 首次握手后复用句柄不再发 hello；stamp 随注入时钟推进（0s → 1000，3.5s → 1003）；
-- 丢弃 1 次 hello + 1 次请求后重试成功；
-- 设备业务错误（`error` 对象）**不重试**（只发 1 次请求，返回 `设备错误: boom`，`retryable=false`）；
-- 错误 token：3 次尝试均无有效请求，耗时受超时上限约束（<3s）；
-- 响应 payload 为垃圾文本 → 判定 `json parse failed` → 失效句柄重新握手 → 重试成功；
-- 静默 UDP 端口：`timeoutMs=80, maxRetries=1` 两次握手超时后失败，耗时远小于 3s；
-- 12 路并发 `send` 全部成功，12 条请求参数全部到达；
-- 缺失 IP / 非法 Token / 非法主机名快速失败，不发起网络请求。
+- 使用 `kotlinx.coroutines.test` 虚拟时钟：初始延迟 200ms 触发首次巡检，只探测真实设备（跳过演示设备），设备离线后 `online=false` 且业务字段（电源/音量/频道）保持不变；下一周期设备恢复后 `online=true`；`stop()` 后再推进 3 秒不再产生探测。
+- 仅演示设备时 `probeAll()` 不调用任何传输层 `probe`。
 
-### 2.3 仓库并发与稳定性
+**Token 加密编解码（`DevicePrefsCodecTest`，5 个）**
 
-- **乐观更新**：传输层 `send()` 被调用时仓库已是新状态（volume 75）；成功事件与失败事件均能送达订阅者。
-- **失败回滚**：传输返回失败或抛异常时，设备状态与指令前快照完全相等（`data class` 全字段比较）。
-- **串行化**：同一设备 12 个并发指令，传输层统计最大并发 `maxActive == 1`，无交错；不同设备可并行。
-- **确定性对拍**：每 4 次请求失败 1 次的传输层，连续 400 步随机指令；每一步成功用 `DeviceReducer` 镜像推进，失败保持原状态，400 步逐字段比对全部一致，失败事件 100 次。
-- **Soak**：`DemoTransport(failureRate=0.35)` 1500 步随机指令跨 6 台设备；失败步骤 100% 回滚，所有状态字段保持合法范围（音量/亮度 0–100，频道 1–9999），`成功+失败=1500`，失败事件数与失败结果数相等。
-- **端到端**：`DeviceRepository + MiioUdpTransport + 真实回环 UDP + FakeMiioDevice` 100 条指令连续往返，每一步状态与预期完全一致；业务错误回滚、静默端口超时回滚均通过。
+- 注入可逆假加密器：`encode` 后原始 JSON 不含明文 Token，包含 `enc:v1:` 前缀；`decode` 还原设备字段一致且不标记迁移。
+- 模拟 v0.1 旧数据（大写、冒号分隔的 Token 明文）：能够读出并标记 `needsMigration=true`，同时规范化为 32 位小写十六进制。
+- 破坏密文前缀 / 非 JSON / 非法 Token：跳过对应条目，不崩溃。
+- 演示设备、缺 host、缺 token：不写入持久化结果，仅保留有效真实设备。
 
-### 2.4 状态机与边界
+**重复指令与 probe（`DeviceRepositoryTest`，新增 2 个，共 12 个）**
 
-- 关机自动将 `playing=false`，重新开机保持停止；关机后 `TogglePlay`/`ToggleMute` 的约定（播放需开机、静音不依赖开机）有测试固化。
-- 音量/亮度/频道越界输入全部钳制；冗余指令（重复开机、已在 0 调低音量、已在 100 调高）返回原对象不触发无意义更新。
-- 离线设备除 `Refresh` 外忽略所有指令；不支持的指令按能力表忽略。
-- 200 轮 × 40 步随机设备/指令序列不变量检查通过。
+- 在途重复：用 `CompletableDeferred` 卡住第一次 `SetPower(false)`，此时再次下发同等指令立即返回 `TransportResult.Ok("重复操作已忽略")`，传输层调用次数仍为 1；放行后设备状态生效，再次下发可正常执行（调用次数变为 2）。
+- `probe`：失败时只把 `online` 置 `false`，不清空电源/音量/频道；恢复时只更新 `online`/`updatedAt`。
 
-## 3. APK 静态校验（`aapt2` / `apksigner` / `dexdump`）
+**按型号映射（`MiioCommandMapperTest`，新增 1 个，共 4 个）**
 
-- 包信息：`package name='io.github.wumisc.midevice' versionCode='1' versionName='0.1.0'`，`minSdkVersion 33`，`targetSdkVersion 37`，`compileSdk 37`，应用名「设备互联」。
-- 权限：INTERNET、ACCESS_NETWORK_STATE、ACCESS_WIFI_STATE、CHANGE_WIFI_MULTICAST_STATE、NEARBY_WIFI_DEVICES(`neverForLocation`)；无危险权限。
-- 组件与声明（从 APK `AndroidManifest.xml` 反编译核对）：
-  - `io.github.wumisc.midevice.ui.MainActivity`：exported=true，MAIN/LAUNCHER；
-  - `io.github.wumisc.midevice.receiver.DeviceCommandReceiver`：exported=false；
-  - `io.github.wumisc.midevice.widget.DeviceHubWidgetProvider`：exported=true，APPWIDGET_UPDATE + `REFRESH_WIDGET`，`android.appwidget.provider=@xml/device_hub_widget_info`；
-  - `io.github.wumisc.midevice.qs.DeviceHubTileService`：exported=true，`BIND_QUICK_SETTINGS_TILE`，ACTIVE_TILE=true / TOGGLEABLE_TILE=false；
-  - `io.github.wumisc.midevice.controls.DeviceControlsService`：exported=true，`BIND_CONTROLS`，`META_DATA_PANEL_ACTIVITY=.ui.MainActivity`。
-- Widget 元数据（从 APK 资源表反编译核对）：`minWidth=250dp`、`minHeight=110dp`、`targetCellWidth=4`、`targetCellHeight=2`、`resizeMode=0x3`、`initialLayout`/`previewLayout=widget_device_hub`、`updatePeriodMillis=0`。
-- 资源：`res/layout/widget_device_hub.xml`、`res/xml/device_hub_widget_info.xml`、`res/xml/data_extraction_rules.xml` 及所有 widget 控件 ID（`widget_root`、`widget_status`、`slot1..3` 与 glyph/name/state）均存在。
-- DEX：`dexdump` 确认 `MiDeviceApp`、`DeviceHubWidgetProvider`、`DeviceHubTileService`、`DeviceControlsService`、`DeviceCommandReceiver`、`MiioProtocol`、`MiioUdpTransport`、`DeviceRepository` 等类均已打包。
-- 签名：`apksigner verify --verbose` 通过，APK Signature Scheme v2=true，1 个签名者（共用 debug.keystore）。
-- 备份安全：`allowBackup=false` 且 `dataExtractionRules` 排除所有 `sharedpref`（设备 Token 不进云备份/换机迁移）。
+- 自定义 `MiioDeviceProfile`（`modelPatterns=["MiTV-Master"]`）匹配 `xiaomi mitv-master 2026`（忽略大小写），电源开关值覆盖为 `start/stop`，静音/播放方法覆盖生效。
+- 未知 model、空 model 不匹配任何 Profile，回退 `set_power` / `on` 等通用表。
+
+**miIO 广播发现（`MiioDiscoveryTest`，2 个）**
+
+- 复用 `FakeMiioDevice` 在 `127.0.0.1` 回环端口接收 hello 并回复 `deviceId=0x12345678`、`stamp=777`；`MiioDiscovery` 在 350ms 超时内发现 1 台设备，返回带端口的地址 `127.0.0.1:<port>`。
+- 绑定一个不响应的回环 UDP 端口：250ms 超时后返回空列表、无异常，总耗时小于 2s。
+
+### 2.2 v0.1 既有覆盖（全部继续通过）
+
+- **协议正确性**：Python `hashlib.md5` + `openssl aes-128-cbc` 独立生成 80 字节黄金向量，Kotlin 编码逐字节一致；3000 随机字节 + 3000 变异包 fuzz 不抛异常；嵌套 200 层 JSON 被拒绝。
+- **传输层**：回环假 miIO 设备覆盖握手、请求加密、句柄复用、stamp 推进、丢包重试、业务错误不重试、错误 Token 重试耗尽、静默端口超时、12 路并发、垃圾响应重握手。
+- **仓库稳定性**：400 步确定性对拍（每 4 次失败 1 次）逐字段一致；1500 步 35% 失败率 soak，失败 100% 回滚且音量/亮度/频道保持合法范围；端到端 100 条指令连续往返状态一致。
+- **状态机**：电源/静音/音量/亮度/频道/播放归约、能力与离线约束、冗余指令返回原实例、200×40 随机序列不变量。
+
+## 3. APK 校验
+
+- 文件：`app/build/outputs/apk/debug/app-debug.apk`，**23,334,076 字节**（约 23 MB）。
+- SHA-256：`5631498d28e0f56724c68260ab43eebfca6046781a6c8549f0a78a350acfc713`。
+- 构建：`:app:assembleDebug` 成功；versionCode 2 / versionName 0.2.0；包名 `io.github.wumisc.midevice`；minSdk 33 / targetSdk 37 / compileSdk 37。
+- 外部调试包链接（不进入 GitHub 仓库）：https://aka.doubaocdn.com/s/UtdWqMwfQr
+- 权限与 v0.1 相同：INTERNET、ACCESS_NETWORK_STATE、ACCESS_WIFI_STATE、CHANGE_WIFI_MULTICAST_STATE、NEARBY_WIFI_DEVICES(`neverForLocation`)。
+- v0.1 已完成 `aapt2` / `apksigner` / `dexdump` 静态校验（组件、Widget 4×2 元数据、资源 ID、签名 v2）；v0.2 未改动 Manifest、权限、Widget 元数据与签名配置，沿用同一 debug 签名。
 
 ## 4. Lint
 
 - `:app:lintDebug`：**0 errors，24 warnings**。
-- 已消除的错误：`TileService.startActivityAndCollapse` API 34 重载检查（按 `Build.VERSION_CODES.UPSIDE_DOWN_CAKE` 分支，API 33 走旧重载并局部 `@SuppressLint`）。
-- 剩余警告均为非阻断类：依赖有新版本提示（Compose BOM、activity-compose、core-ktx、coroutines、Gradle）、widget 布局 `SmallSp(10sp)`、`NestedWeights`、`UseKtx` 等样式建议。
+- 剩余警告均为非阻断类：依赖有新版本提示（Compose BOM、activity-compose、core-ktx、coroutines、Gradle）、widget 布局 `SmallSp(10sp)`、`NestedWeights`、`UseKtx` 等样式建议；v0.2 未新增 error。
+- 新增代码已消除测试侧 `ExperimentalCoroutinesApi` 编译警告（`DeviceHealthMonitorTest` 添加 `@OptIn`）。
 
 ## 5. 待真机验证清单（云主机无法完成）
 
 | 项 | 验证方法 | 预期 |
 | --- | --- | --- |
 | 安装与启动 | `adb install -r app-debug.apk`，打开「设备互联」 | 不闪退，6 台演示设备显示正常 |
-| 二级面板 | 点卡片槽位/列表设备 | 底部弹层显示，电源/音量/静音/频道/播放/亮度可操作，状态即时变化 |
-| 失败回滚提示 | 演示传输层延迟 40–160ms，可观察乐观更新；断网/错误设备触发 Snackbar | 失败后状态回滚并提示原因 |
-| 4×2 小部件 | 长按桌面 → 小组件 → 设备互联 4×2 | 显示 3 槽位与在线数，点槽位切换电源，点卡片打开对应面板 |
-| QS 磁贴 | 编辑快捷设置添加「设备互联」 | 显示在线数，点按切换首台在线设备电源 |
-| 系统设备控制面板 | 电源菜单设备控制区域 | 灯具亮度滑块、其它设备开关，操作后状态同步 |
-| 真实 miIO 设备 | 添加小米电视/小爱音箱 IP + Token | 握手成功、`set_power`/`set_volume` 生效；按型号修正特殊方法名 |
-| 持久化 | 添加真实设备后杀进程重启 | 设备仍在；Token 不出现在系统备份中 |
+| v0.1 既有交互 | 二级面板、小部件 4×2、QS 磁贴、系统设备控制面板 | 与 v0.1 清单一致，无回归 |
+| Keystore Token 加密 | 添加真实设备 → 查看 `shared_prefs/midevice_devices.xml` → 杀进程重启 | 文件中 Token 为 `enc:v1:` 密文；重启后设备仍在且可控制；若从 v0.1 升级，旧明文自动迁移为密文 |
+| 卸载/清数据预期 | 卸载重装后查看设备列表 | 旧设备配置清空（密钥随应用删除），需重新添加 |
+| 快捷场景 | 主界面点「回家 / 离家 / 影院」 | 按钮短暂显示「执行中…」；关联设备按模板动作生效；失败设备回滚并在底部汇总失败项；执行中连点不重入 |
+| 离线巡检 | 添加真实设备后断开设备电源/网络，等待 ≤35s，再恢复 | 断网后设备置灰离线、开关禁用；恢复后自动置为在线并可控制；观察后台耗电是否可接受 |
+| 重复指令抑制 | 快速连点同一设备电源开关/小部件槽位 | 同一指令在途时只下发一次，后续请求被忽略，不出现状态抖动 |
+| 局域网广播发现 | 同一 Wi‑Fi 下点「搜索局域网设备（miIO 广播）」 | 能列出设备 IP/deviceId，点选可填入 IP；若路由器拦截广播则提示未发现，仍可手动填 IP |
+| 真实 miIO 设备 | 添加小米电视/小爱音箱 IP + Token | 握手成功、`miIO.info` 返回 model；`set_power`/`set_volume` 生效；把实测 model 与方法名填入 `DEFAULT_PROFILES` 后验证覆盖映射 |
+| 持久化与安全 | 添加真实设备后杀进程重启；检查备份规则 | 设备仍在；Token 不进系统备份/换机迁移 |
 
-后续真机阶段若发现问题，优先在 `MiioCommandMapper`（型号差异）、`DeviceHubWidgetProvider`（Launcher 尺寸/点击）与 `DeviceControlsService`（ROM 对电源菜单设备控制的定制）三处定位。
+后续真机阶段若发现问题，优先在 `MiioCommandMapper`（型号差异）、`MiioDiscovery`（广播/权限）、`DevicePrefs`/`AndroidKeystoreCipher`（密钥与解密）、`DeviceHubWidgetProvider` 与 `DeviceControlsService` 定位。

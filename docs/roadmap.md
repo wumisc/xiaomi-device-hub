@@ -8,7 +8,7 @@
 
 > 在系统界面（桌面小组件 / 磁贴区域）做一个**澎湃 OS 4 风格 4×2 小部件**，点击后打开**二级菜单**，快速控制电视、小爱同学等设备。
 
-当前仓库 `xiaomi-device-hub` 已完成这第一块拼图（独立 App 形态，`v0.1.0`），后续按以下顺序推进：
+当前仓库 `xiaomi-device-hub` 已完成 `v0.1.0` 基础盘与 `v0.2.0` 离线增强盘（场景、在线巡检、重复抑制、Keystore 加密、miIO 广播发现、按型号映射框架），仍未真机验证。后续按以下顺序推进：
 
 1. 设备互联真机联调与云端能力（本仓库）
 2. 米家设备通知转发
@@ -21,23 +21,25 @@
 
 ## 1. 设备互联（xiaomi-device-hub）
 
-### 1.1 真机联调（v0.2）
+### 1.1 真机联调（v0.2 后置项）
 
-- 在 xaga（Project Infinity-X 4.3 / KernelSU）安装调试包，逐项验证 `docs/testing.md` 第 5 节清单。
-- 准备一台真实小米电视/小爱音箱/米家灯具（或同一局域网内的 miIO 设备），读取 `miIO.info` 的 `model`、`fw_ver`、`ap` 字段，建立**按型号的 miIO 方法映射表**：
+- 在 xaga（Project Infinity-X 4.3 / KernelSU）安装 `v0.2.0` 调试包，逐项验证 `docs/testing.md` 第 5 节清单。
+- 准备一台真实小米电视/小爱音箱/米家灯具（或同一局域网内的 miIO 设备），读取 `miIO.info` 的 `model`、`fw_ver`、`ap` 字段，将实测型号填入 `MiioCommandMapper.DEFAULT_PROFILES` 的 `MiioDeviceProfile`：
   - 重点核对 `set_channel`、`set_mute`、`set_playing` 的实际方法名与参数；
   - 部分电视通过 `set_volume` 控制音量，播放控制可能由 `set_playing` 或 HDMI-CEC 相关属性承担；
-  - 将型号映射收口为 `MiioCommandMapper` 内的数据表（`Map<String, DeviceProfile>`），未知型号回退通用表并记录日志。
-- 真机确认 hello 广播/单播回复、stamp 刷新策略、设备重启后的句柄失效恢复。
+  - 框架已支持按 model 子串（忽略大小写）覆盖方法与开关值，未知型号自动回退通用表，真机只补数据不改调用方。
+- 真机确认 hello 广播/单播回复、stamp 刷新策略、设备重启后的句柄失效恢复，以及 `MiioDiscovery` 在目标路由器下的发现率。
+- 真机确认 Android Keystore 加解密、v0.1 明文 Token 自动迁移、离线重装清理行为。
+- 真机检查 30s 巡检的后台耗电与灭屏行为，必要时增加“仅 App 可见时巡检/退避”策略。
 - 小部件：在原生 Launcher 上检查 4×2 实际占用格数、文字截断、点击热区；如 Launcher 支持，可增加 `previewLayout` / Android 12+ 小部件描述；考虑增加 2×2 紧凑形态与「更多设备」入口。
 - QS 磁贴与系统设备控制面板：记录 Infinity-X 对 `ControlsProviderService` 面板的定制（是否展示、是否需要用户手动添加）；如控制面板不显示，检查 `cmd controls` 相关系统设置。
-- 持久化：Token 使用 `EncryptedSharedPreferences`（Android Keystore）替代明文 SharedPreferences 作为可选加固；当前已排除备份。
+- 场景：真机确认「影院」只控客厅的策略、失败汇总 Snackbar 可读性，后续再考虑用户自定义场景/房间选择。
 
-### 1.2 局域网自动发现（v0.3）
+### 1.2 局域网自动发现（v0.2 已落地，待真机验证）
 
-- miIO 发现：向 `255.255.255.255:54321`（或子网广播地址）发送 32 字节 hello（`bytes[4..31]=0xFF`），收集回复头中的 `deviceId` 与 stamp。
-- Android 需要 `WifiManager.MulticastLock`（权限 `CHANGE_WIFI_MULTICAST_STATE` 已声明）以保证收到广播；部分路由器会拦截广播/组播，需提供手动 IP 兜底。
-- 发现只得到 deviceId，**得不到 token**；token 仍需用户从米家/工具获取，或走 MIoT 云端设备列表补齐。
+- 已实现 `MiioDiscovery`：向 `255.255.255.255:54321` 与各非回环网卡广播地址发送 32 字节 hello（`bytes[4..31]=0xFF`），收集回复头中的 `deviceId` 与 stamp；`MiDeviceApp.discoverMiioDevices()` 持 `WifiManager.MulticastLock`（权限 `CHANGE_WIFI_MULTICAST_STATE` 已声明）。
+- 添加设备弹窗已接入「搜索局域网设备（miIO 广播）」，回环 UDP 发现与静默超时已有单测；真机需确认路由器是否拦截广播、Android 13+ 权限行为。
+- 发现只得到 deviceId 与 IP，**得不到 token**；token 仍需用户从米家/工具获取，或走 MIoT 云端设备列表补齐。
 
 ### 1.3 MIoT 云端接入（v0.4）
 
@@ -61,9 +63,9 @@
   - 方案 B：LSPosed + SystemUI 插件，在 QS/通知栏直接弹出原生二级面板（需要单独模块工程，与 `redmi-mipay-aosp` 的 LSPosed 经验一致）。
 - 磁贴增强：多个可配置磁贴（指定设备/场景），QS `TileService` 长按入口由系统提供；Android 13+ 支持 `TileService.requestListeningState`。
 
-### 1.5 设备场景与通知（可选）
+### 1.5 设备场景与通知（场景 v0.2 已完成）
 
-- 场景：回家/离家一键多设备（`Scene` 数据模型 + 串行/并发执行 + 失败汇总）。
+- 场景：`SceneTemplates` 动态生成回家/离家/影院，`DeviceRepository.executeScene` 支持同设备串行、跨设备并发、失败回滚与 `SceneResult.summary()` 汇总；UI 已接入场景卡片。后续可做用户自定义场景与按房间选择。
 - 米家设备通知：见第 2 节。
 
 ---
@@ -160,8 +162,8 @@
 | 里程碑 | 内容 | 前置条件 |
 | --- | --- | --- |
 | v0.1.0（已完成） | 4×2 小部件、二级面板、QS 磁贴、系统设备面板、miIO 局域网、演示层、67 单测 | 无 |
-| v0.2 | 真机联调、按型号 miIO 适配、小部件 UI 校正、Token 加密存储 | 真机 + 真实 miIO 设备 |
-| v0.3 | 局域网发现、场景、小部件 2×2/多形态 | v0.2 |
+| v0.2.0（代码/单测完成，待真机） | 快捷场景、30s 巡检、重复指令抑制、Keystore Token 加密+旧明文迁移、miIO 广播发现、按型号映射框架、84 单测 | 无（真机验证后置） |
+| 下一阶段 | 真机联调、按型号 Profile 数据填充、小部件 UI 校正、巡检功耗优化 | 真机 + 真实 miIO 设备 |
 | v0.4 | MIoT 云端 OAuth 与云端控制 | 小米账号登录流程调通 |
 | v0.5 | SystemUI LSPosed 插件（原生二级面板/小窗手势） | 独立模块工程脚手架 |
 | 后续 | 米家通知、耳机/手环卡片、分屏菜单、健康入口 | 逐项验证 |

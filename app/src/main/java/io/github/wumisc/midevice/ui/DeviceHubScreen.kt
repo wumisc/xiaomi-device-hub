@@ -26,6 +26,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomSheetDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.ModalBottomSheet
@@ -53,7 +54,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -65,16 +65,18 @@ import io.github.wumisc.midevice.model.Capability
 import io.github.wumisc.midevice.model.Device
 import io.github.wumisc.midevice.model.DeviceCommand
 import io.github.wumisc.midevice.model.DeviceKind
+import io.github.wumisc.midevice.model.DeviceScene
+import io.github.wumisc.midevice.model.SceneTemplates
+import io.github.wumisc.midevice.transport.miio.DiscoveredMiioDevice
+import io.github.wumisc.midevice.transport.miio.MiioDiscoveryResult
 import io.github.wumisc.midevice.transport.miio.MiioProtocol
 import io.github.wumisc.midevice.ui.theme.AccentBlue
 import io.github.wumisc.midevice.ui.theme.AccentCyan
 import io.github.wumisc.midevice.ui.theme.CardBg
 import io.github.wumisc.midevice.ui.theme.CardBgElevated
 import io.github.wumisc.midevice.ui.theme.DangerRed
-import io.github.wumisc.midevice.ui.theme.DeepBg
 import io.github.wumisc.midevice.ui.theme.TextPrimary
 import io.github.wumisc.midevice.ui.theme.TextSecondary
-import io.github.wumisc.midevice.widget.DeviceHubWidgetProvider
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import java.util.UUID
@@ -98,7 +100,6 @@ fun DeviceHubScreen(
     openRequest: MutableStateFlow<String?>,
     onOpenRequestConsumed: () -> Unit,
 ) {
-    val context = LocalContext.current
     val devices by app.repository.devices.collectAsState()
     val request by openRequest.collectAsState()
     val scope = rememberCoroutineScope()
@@ -106,8 +107,12 @@ fun DeviceHubScreen(
 
     var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
     var showAddDialog by remember { mutableStateOf(false) }
+    var runningSceneId by remember { mutableStateOf<String?>(null) }
 
     val selectedDevice = devices.firstOrNull { it.id == selectedId }
+    val scenes = remember(devices) {
+        SceneTemplates.build(devices).filter { it.actions.isNotEmpty() }
+    }
 
     // 外部入口（小部件 / 系统设备控制面板）请求打开某个设备的控制面板
     LaunchedEffect(request, devices) {
@@ -116,11 +121,6 @@ fun DeviceHubScreen(
             selectedId = id
             onOpenRequestConsumed()
         }
-    }
-
-    // 状态变化后同步刷新桌面小部件
-    LaunchedEffect(devices) {
-        DeviceHubWidgetProvider.refresh(context)
     }
 
     // 指令失败等事件用 Snackbar 提示
@@ -187,6 +187,28 @@ fun DeviceHubScreen(
                     onManageClick = { devices.firstOrNull()?.let { selectedId = it.id } ?: run { showAddDialog = true } },
                 )
 
+                if (scenes.isNotEmpty()) {
+                    SceneSection(
+                        scenes = scenes,
+                        runningSceneId = runningSceneId,
+                        onRun = { scene ->
+                            if (runningSceneId == null) {
+                                runningSceneId = scene.id
+                                scope.launch {
+                                    try {
+                                        val result = app.repository.executeScene(scene)
+                                        runningSceneId = null
+                                        snackbarHostState.showSnackbar(result.summary())
+                                    } catch (e: Exception) {
+                                        runningSceneId = null
+                                        snackbarHostState.showSnackbar("场景执行出错：${e.javaClass.simpleName}")
+                                    }
+                                }
+                            }
+                        },
+                    )
+                }
+
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -229,6 +251,7 @@ fun DeviceHubScreen(
                 app.prefs.saveRealDevices(app.repository.devices.value)
                 showAddDialog = false
             },
+            onDiscover = { app.discoverMiioDevices() },
         )
     }
 
@@ -238,6 +261,65 @@ fun DeviceHubScreen(
             onDismiss = { selectedId = null },
             onCommand = { command -> dispatch(selectedDevice, command) },
         )
+    }
+}
+
+@Composable
+private fun SceneSection(
+    scenes: List<DeviceScene>,
+    runningSceneId: String?,
+    onRun: (DeviceScene) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 20.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "快捷场景",
+                color = TextPrimary,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
+            )
+            Text("点按执行关联设备", color = TextSecondary, fontSize = 12.sp)
+        }
+        Spacer(Modifier.height(9.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            scenes.forEach { scene ->
+                val running = runningSceneId == scene.id
+                Surface(
+                    onClick = { onRun(scene) },
+                    enabled = runningSceneId == null,
+                    shape = RoundedCornerShape(20.dp),
+                    color = if (running) Color(0xFF243157) else CardBg,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(scene.glyph, fontSize = 20.sp)
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            if (running) "执行中…" else scene.name,
+                            color = TextPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            "${scene.actions.size} 项动作",
+                            color = TextSecondary,
+                            fontSize = 10.sp,
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -685,13 +767,21 @@ private fun PillButton(label: String, enabled: Boolean = true, onClick: () -> Un
 }
 
 @Composable
-private fun AddDeviceDialog(onDismiss: () -> Unit, onConfirm: (Device) -> Unit) {
+private fun AddDeviceDialog(
+    onDismiss: () -> Unit,
+    onConfirm: (Device) -> Unit,
+    onDiscover: suspend () -> MiioDiscoveryResult,
+) {
+    val scope = rememberCoroutineScope()
     var name by remember { mutableStateOf("") }
     var room by remember { mutableStateOf("客厅") }
     var host by remember { mutableStateOf("") }
     var token by remember { mutableStateOf("") }
     var kind by remember { mutableStateOf(DeviceKind.TV) }
     var error by remember { mutableStateOf<String?>(null) }
+    var discovering by remember { mutableStateOf(false) }
+    var discovered by remember { mutableStateOf<List<DiscoveredMiioDevice>>(emptyList()) }
+    var discoverMessage by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -741,6 +831,86 @@ private fun AddDeviceDialog(onDismiss: () -> Unit, onConfirm: (Device) -> Unit) 
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                     modifier = Modifier.fillMaxWidth(),
                 )
+                Spacer(Modifier.height(8.dp))
+                Surface(
+                    onClick = {
+                        if (!discovering) {
+                            discovering = true
+                            discovered = emptyList()
+                            discoverMessage = null
+                            scope.launch {
+                                val result = onDiscover()
+                                discovering = false
+                                discovered = result.devices
+                                discoverMessage = result.error ?: when {
+                                    result.devices.isEmpty() ->
+                                        "未发现设备：确认手机与设备在同一 Wi-Fi、路由器未拦截广播"
+                                    else ->
+                                        "发现 ${result.devices.size} 台，点选填入 IP（Token 仍需手动填写）"
+                                }
+                            }
+                        }
+                    },
+                    enabled = !discovering,
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color(0xFF1F2C4F),
+                    contentColor = TextPrimary,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        if (discovering) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = AccentCyan,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("正在搜索局域网设备…", fontSize = 12.sp)
+                        } else {
+                            Text("搜索局域网设备（miIO 广播）", fontSize = 12.sp)
+                        }
+                    }
+                }
+                if (discoverMessage != null) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        discoverMessage!!,
+                        color = if (discovered.isEmpty()) TextSecondary else AccentCyan,
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp,
+                    )
+                }
+                discovered.forEach { item ->
+                    Spacer(Modifier.height(6.dp))
+                    Surface(
+                        onClick = {
+                            host = item.host
+                            discoverMessage = "已填入 ${item.host}"
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color(0xFF1A243F),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(item.host, color = TextPrimary, fontSize = 12.sp)
+                                Text(
+                                    "0x" + item.deviceId.toString(16).padStart(8, '0'),
+                                    color = TextSecondary,
+                                    fontSize = 10.sp,
+                                )
+                            }
+                            Text("填入", color = AccentCyan, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                }
                 Spacer(Modifier.height(10.dp))
                 OutlinedTextField(
                     value = token,
@@ -755,7 +925,7 @@ private fun AddDeviceDialog(onDismiss: () -> Unit, onConfirm: (Device) -> Unit) 
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "Token 获取：在米家 App 设备详情中查看局域网协议信息，或使用 python-miio 的 miiocli device --ip <ip> --token <token> info 验证连通性。",
+                    "Token 获取：在米家 App 设备详情中查看局域网协议信息，或使用 python-miio 的 miiocli device --ip <ip> --token <token> info 验证连通性。Token 仅在本机用 Android Keystore 加密保存。",
                     color = Color(0xFF6F7FA3),
                     fontSize = 11.sp,
                     lineHeight = 16.sp,

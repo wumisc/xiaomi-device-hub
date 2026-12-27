@@ -5,6 +5,7 @@ import io.github.wumisc.midevice.model.DeviceCommand
 import io.github.wumisc.midevice.model.DeviceKind
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class MiioCommandMapperTest {
@@ -54,5 +55,46 @@ class MiioCommandMapperTest {
         for (command in commands) {
             assertNotNull("缺少映射: $command", MiioCommandMapper.map(tv, command))
         }
+    }
+
+    @Test
+    fun profileOverridesMethodsByModelAndFallsBackForUnknown() {
+        val profile = MiioDeviceProfile(
+            id = "test-profile",
+            modelPatterns = listOf("MiTV-Master"),
+            powerMethod = "set_power_v2",
+            powerOnValue = "start",
+            powerOffValue = "stop",
+            volumeMethod = "set_volume_v2",
+            muteMethod = "set_mute_v2",
+            channelMethod = "set_channel_v2",
+            playMethod = "set_play_v2",
+            brightnessMethod = "set_bright_v2",
+        )
+        val matching = tv.copy(model = "xiaomi mitv-master 2026")
+        assertEquals(
+            MiioCall("set_power_v2", listOf("start")),
+            MiioCommandMapper.map(matching, DeviceCommand.SetPower(true), listOf(profile)),
+        )
+        assertEquals(
+            MiioCall("set_power_v2", listOf("stop")),
+            MiioCommandMapper.map(matching, DeviceCommand.SetPower(false), listOf(profile)),
+        )
+        assertEquals(
+            MiioCall("set_mute_v2", listOf(true)),
+            MiioCommandMapper.map(matching, DeviceCommand.ToggleMute, listOf(profile)),
+        )
+        assertEquals(
+            MiioCall("set_play_v2", listOf(true)),
+            MiioCommandMapper.map(matching, DeviceCommand.TogglePlay, listOf(profile)),
+        )
+
+        val unknown = tv.copy(model = "unknown.model")
+        assertNull(MiioCommandMapper.profileFor(unknown.model, listOf(profile)))
+        assertEquals(
+            MiioCall("set_power", listOf("on")),
+            MiioCommandMapper.map(unknown, DeviceCommand.SetPower(true), listOf(profile)),
+        )
+        assertNull(MiioCommandMapper.profileFor("", listOf(profile)))
     }
 }

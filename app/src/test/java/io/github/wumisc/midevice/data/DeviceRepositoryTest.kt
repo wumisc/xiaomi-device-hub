@@ -7,12 +7,14 @@ import io.github.wumisc.midevice.model.DeviceReducer
 import io.github.wumisc.midevice.transport.DeviceTransport
 import io.github.wumisc.midevice.transport.TransportResult
 import io.github.wumisc.midevice.transport.demo.DemoTransport
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.Collections
@@ -285,5 +287,63 @@ class DeviceRepositoryTest {
         assertTrue(failures in 350..700)
         assertEquals(ids.toSet(), repo.devices.value.map { it.id }.toSet())
         collectJob.cancel()
+    }
+
+    @Test
+    fun duplicateInFlightCommandIsSuppressed() = runTest {
+        val started = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        val calls = AtomicInteger(0)
+        val transport = FakeTransport { _, _ ->
+            calls.incrementAndGet()
+            started.complete(Unit)
+            gate.await()
+            TransportResult.Ok("ok")
+        }
+        val repo = DeviceRepository(transportFor = { transport }, now = { 1L })
+        repo.setDevices(listOf(sampleTv()))
+
+        val first = launch(Dispatchers.Default) {
+            repo.execute("tv", DeviceCommand.SetPower(false))
+        }
+        started.await()
+        val duplicate = repo.execute("tv", DeviceCommand.SetPower(false))
+        assertTrue(duplicate is TransportResult.Ok)
+        assertEquals("重复操作已忽略", (duplicate as TransportResult.Ok).message)
+        assertEquals(1, calls.get())
+
+        gate.complete(Unit)
+        first.join()
+        assertFalse(repo.devices.value.single().power)
+
+        val again = repo.execute("tv", DeviceCommand.SetPower(false))
+        assertTrue(again is TransportResult.Ok)
+        assertEquals(2, calls.get())
+    }
+
+    @Test
+    fun probeUpdatesOnlineStateWithoutTouchingBusinessFields() = runTest {
+        var reachable = false
+        val transport = FakeTransport { _, _ ->
+            if (reachable) TransportResult.Ok("ok") else TransportResult.Failure("timeout")
+        }
+        val repo = DeviceRepository(transportFor = { transport }, now = { 500L })
+        repo.setDevices(listOf(sampleTv()))
+
+        val failed = repo.probe("tv")
+        assertTrue(failed is TransportResult.Failure)
+        val offline = repo.devices.value.single()
+        assertFalse(offline.online)
+        assertTrue(offline.power)
+        assertEquals(30, offline.volume)
+        assertEquals(1, offline.channel)
+
+        reachable = true
+        val ok = repo.probe("tv")
+        assertTrue(ok is TransportResult.Ok)
+        val online = repo.devices.value.single()
+        assertTrue(online.online)
+        assertEquals(30, online.volume)
+        assertEquals(500L, online.updatedAt)
     }
 }
